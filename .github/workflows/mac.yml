@@ -1,0 +1,95 @@
+# K2A's Mac build, kept in the public BehnamGhh/k2a-releases repository as
+# .github/workflows/mac.yml (this file is its copy in the code repository).
+# The code itself stays on GitLab: each run downloads it onto GitHub's
+# borrowed Mac with a read-only key, builds K2A.app, zips it the way K2A's
+# Install expects (update_darwin.go: K2A-mac-<GOARCH>.zip, made with ditto)
+# and adds the zips, with their checksums merged into SHA256SUMS.txt, to
+# the release. The Mac is wiped after the run.
+#
+# Runs by itself when a release is published (scripts/publish-release.sh
+# publishes the Windows files with the owner's token, which starts it), or
+# by hand: Actions › mac › Run workflow, with the release's version.
+#
+# Repository secrets (Settings › Secrets and variables › Actions):
+#   GITLAB_REPO    the code's https clone address on GitLab (…/k2a.git),
+#                  kept secret so it isn't shown publicly
+#   GITLAB_TOKEN   a GitLab access token with only read_repository
+#   GITLAB_USER    optional: the token's user name; deploy tokens need it,
+#                  project/personal access tokens work with the default
+# Uploading uses this run's own GITHUB_TOKEN (contents: write).
+name: mac
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version to add the Mac files to (e.g. 0.11.14)"
+        required: true
+      ref:
+        description: "GitLab branch or tag to build (default: main)"
+        required: false
+        default: main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mac-${{ github.event.release.tag_name || inputs.version }}
+
+jobs:
+  mac-app:
+    runs-on: macos-14
+    timeout-minutes: 45
+    env:
+      VER: ${{ inputs.version || github.event.release.tag_name }}
+      REF: ${{ inputs.ref || 'main' }}
+      GITLAB_REPO: ${{ secrets.GITLAB_REPO }}
+      GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+      GITLAB_USER: ${{ secrets.GITLAB_USER || 'oauth2' }}
+      K2A_BUILD_HOME: ${{ github.workspace }}/.k2a-build
+    steps:
+      - name: Get the code from GitLab
+        run: |
+          set -euo pipefail
+          [ -n "$GITLAB_REPO" ] && [ -n "$GITLAB_TOKEN" ] || { echo "Set the secrets GITLAB_REPO and GITLAB_TOKEN (see the top of this file)."; exit 1; }
+          url="https://${GITLAB_USER}:${GITLAB_TOKEN}@${GITLAB_REPO#https://}"
+          git clone --quiet --depth 1 --branch "$REF" "$url" src 2>/dev/null \
+            || { echo "Couldn't download the code (check GITLAB_REPO, GITLAB_TOKEN and the branch '$REF')."; exit 1; }
+          want="${VER#v}"
+          have="$(tr -d '[:space:]' < src/VERSION)"
+          [ "$have" = "$want" ] || { echo "The code on '$REF' is version $have, the release is $want: run by hand with the matching branch or tag."; exit 1; }
+          echo "Building K2A $have"
+
+      - uses: actions/cache@v4
+        with:
+          path: .k2a-build
+          key: k2a-build-mac-${{ hashFiles('src/go.mod') }}
+
+      - name: Build K2A.app
+        working-directory: src
+        run: ./scripts/build-mac.sh > ../build.log 2>&1 || { tail -40 ../build.log; exit 1; }
+
+      - name: Zip it for K2A's Install
+        working-directory: src
+        run: |
+          set -euo pipefail
+          mkdir -p ../out
+          ditto -c -k --keepParent build/bin/K2A.app ../out/K2A-mac-arm64.zip
+          cp ../out/K2A-mac-arm64.zip ../out/K2A-mac-amd64.zip
+
+      - name: Add the Mac files to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: out
+        run: |
+          set -euo pipefail
+          tag="v${VER#v}"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null \
+            || { echo "There's no release $tag: publish the Windows files first."; exit 1; }
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS.txt -O old-sums.txt
+          { grep -v ' \*\{0,1\}K2A-mac-' old-sums.txt || true; shasum -a 256 K2A-mac-arm64.zip K2A-mac-amd64.zip; } > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber K2A-mac-arm64.zip K2A-mac-amd64.zip
+          gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber SHA256SUMS.txt
