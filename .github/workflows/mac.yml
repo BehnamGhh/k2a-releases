@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: mac-${{ github.event.release.tag_name || inputs.version }}
+  group: mac-demo-${{ github.ref }}
 
 jobs:
   mac-app:
@@ -24,13 +24,14 @@ jobs:
     env:
       VER: ${{ inputs.version || github.event.release.tag_name }}
       REF: ${{ inputs.ref }}
-      GITLAB_REPO: ${{ secrets.GITLAB_REPO }}
-      GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
-      GITLAB_USER: ${{ secrets.GITLAB_USER || 'oauth2' }}
       K2A_BUILD_HOME: ${{ github.workspace }}/.k2a-build
       # signing step.
     steps:
       - name: Get the code from GitLab
+        env:
+          GITLAB_REPO: ${{ secrets.GITLAB_REPO }}
+          GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
+          GITLAB_USER: ${{ secrets.GITLAB_USER || 'oauth2' }}
         run: |
           set -euo pipefail
           REF="${REF:-v${VER#v}}"
@@ -38,6 +39,8 @@ jobs:
           url="https://${GITLAB_USER}:${GITLAB_TOKEN}@${GITLAB_REPO#https://}"
           git clone --quiet --depth 1 --branch "$REF" "$url" src 2>/dev/null \
             || { echo "Couldn't download the code (check GITLAB_REPO, GITLAB_TOKEN and the branch '$REF')."; exit 1; }
+          git -C src remote remove origin
+          test "$(git -C src rev-parse HEAD)" = "0406f067d64c5057cf521705bb8797f7b0e9fb86"
           want="${VER#v}"
           have="$(tr -d '[:space:]' < src/VERSION)"
           [ "$have" = "$want" ] || { echo "The code on '$REF' is version $have, the release is $want: run by hand with the matching branch or tag."; exit 1; }
@@ -52,19 +55,22 @@ jobs:
         working-directory: src
         run: ./scripts/build-mac.sh > ../build.log 2>&1 || { tail -40 ../build.log; exit 1; }
 
-      - name: Zip it for K2A's Install
+      - name: Verify the universal app and package the demo
         working-directory: src
         run: |
           set -euo pipefail
+          app=build/bin/K2A.app
+          lipo -verify_arch x86_64 arm64 "$app/Contents/MacOS/K2A"
+          lipo -archs "$app/Contents/MacOS/K2A"
+          codesign --verify --all-architectures --deep --strict --verbose=2 "$app"
           mkdir -p ../out
-          ditto -c -k --keepParent build/bin/K2A.app ../out/K2A-mac-arm64.zip
-          cp ../out/K2A-mac-arm64.zip ../out/K2A-mac-amd64.zip
+          ditto -c -k --keepParent build/bin/K2A.app ../out/K2A-mac-universal.zip
 
 
       - name: Upload universal Mac demo
         uses: actions/upload-artifact@v4
         with:
-          name: K2A-Mac-demo-066e810
-          path: out/K2A-mac-arm64.zip
+          name: K2A-Mac-demo-0406f06
+          path: out/K2A-mac-universal.zip
           retention-days: 14
           if-no-files-found: error
