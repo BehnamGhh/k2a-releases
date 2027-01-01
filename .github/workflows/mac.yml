@@ -60,7 +60,7 @@ jobs:
         run: |
           set -euo pipefail
           app=build/bin/K2A.app
-          lipo -verify_arch x86_64 arm64 "$app/Contents/MacOS/K2A"
+          lipo "$app/Contents/MacOS/K2A" -verify_arch x86_64 arm64
           lipo -archs "$app/Contents/MacOS/K2A"
           codesign --verify --all-architectures --deep --strict --verbose=2 "$app"
           mkdir -p ../out
